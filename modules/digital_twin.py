@@ -1,5 +1,6 @@
+
 import subprocess
-import re
+
 from mininet.net import Mininet
 from mininet.topo import Topo
 from mininet.node import OVSSwitch
@@ -13,6 +14,8 @@ class DigitalTwin:
             "switches": [],
             "links": []
         }
+
+        self.network = None
 
     def check_mininet(self):
         """Check whether Mininet is installed."""
@@ -43,21 +46,15 @@ class DigitalTwin:
             }
 
     def build_topology(self, devices):
-        """
-        Convert online LAN devices into virtual host definitions.
-        """
+        """Convert online LAN devices into virtual host definitions."""
 
-        self.topology = {
-            "hosts": [],
-            "switches": ["s1"],
-            "links": []
-        }
+        hosts = []
+        links = []
 
         host_number = 1
 
         for device in devices:
 
-            # Ignore devices that are offline
             if device.get("status") != "Online":
                 continue
 
@@ -70,18 +67,31 @@ class DigitalTwin:
                 "vendor": device.get("vendor", "Unknown")
             }
 
-            self.topology["hosts"].append(virtual_host)
+            hosts.append(virtual_host)
 
-            self.topology["links"].append({
+            links.append({
                 "host": f"h{host_number}",
                 "switch": "s1"
             })
 
             host_number += 1
 
+        self.topology = {
+            "hosts": hosts,
+            "switches": ["s1"] if hosts else [],
+            "links": links
+        }
+
         return self.topology
+
     def create_network(self):
         """Create the virtual LAN using Mininet."""
+
+        if self.network is not None:
+            return {
+                "success": False,
+                "error": "Digital Twin is already running."
+            }
 
         if not self.topology["hosts"]:
             return {
@@ -89,13 +99,17 @@ class DigitalTwin:
                 "error": "No online devices available for the Digital Twin."
             }
 
+        network = None
+
         try:
+            hosts = self.topology["hosts"]
+
             class LANReplica(Topo):
 
                 def build(topo):
-                    switch = topo.addSwitch("s1")
-
-                    for host in self.topology["hosts"]:
+                    switch = topo.addSwitch("s1", failMode="standalone")
+                    
+                    for host in hosts:
                         virtual_host = topo.addHost(
                             host["name"],
                             ip=host["virtual_ip"]
@@ -105,19 +119,59 @@ class DigitalTwin:
 
             topology = LANReplica()
 
-            self.network = Mininet(
+            network = Mininet(
                 topo=topology,
                 switch=OVSSwitch,
                 controller=None,
                 autoSetMacs=True
             )
 
-            self.network.start()
+            network.start()
+
+            self.network = network
 
             return {
                 "success": True,
                 "message": "Digital Twin created successfully.",
-                "host_count": len(self.topology["hosts"])
+                "host_count": len(hosts),
+                "switch_count": len(self.topology["switches"]),
+                "link_count": len(self.topology["links"])
+            }
+
+        except Exception as error:
+
+            if network is not None:
+                try:
+                    network.stop()
+                except Exception:
+                    pass
+
+            self.network = None
+
+            return {
+                "success": False,
+                "error": str(error)
+            }
+
+    def test_connectivity(self):
+        """Test connectivity between virtual hosts."""
+
+        if self.network is None:
+            return {
+                "success": False,
+                "error": "Digital Twin is not running."
+            }
+
+        try:
+            packet_loss = self.network.pingAll()
+
+            return {
+                "success": True,
+                "packet_loss": packet_loss,
+                "message": (
+                    f"Virtual network connectivity test completed. "
+                    f"Packet loss: {packet_loss}%"
+                )
             }
 
         except Exception as error:
@@ -125,10 +179,11 @@ class DigitalTwin:
                 "success": False,
                 "error": str(error)
             }
+
     def stop_network(self):
         """Safely stop the virtual network."""
 
-        if not hasattr(self, "network") or self.network is None:
+        if self.network is None:
             return {
                 "success": False,
                 "message": "No active Digital Twin network."

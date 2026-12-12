@@ -11,6 +11,7 @@ from modules.device_store import save_devices, get_saved_devices
 from modules.digital_twin import DigitalTwin
 from modules.device_store import get_saved_devices
 from modules.monitoring_manager import MonitoringManager
+from gui.components.topology_view import TopologyView
 
 
 class DashboardWindow(QMainWindow):
@@ -139,7 +140,7 @@ class DashboardWindow(QMainWindow):
             ("⌂   Overview", self.create_overview),
             ("⌕   LAN Discovery", self.create_lan_discovery),
             ("◇   Digital Twin", self.create_digital_twin),
-            ("⌘   Network Topology", self.create_placeholder),
+            ("⌘   Network Topology", self.create_network_topology),            
             ("⬡   Firewall Lab", self.create_placeholder),
             ("◉   Threat Monitor", self.create_placeholder),
             ("▤   Logs & Reports", self.create_placeholder),
@@ -524,6 +525,8 @@ class DashboardWindow(QMainWindow):
 
         try:
             topology = self.twin.build_topology(online_devices)
+            self.topology_view.update_topology(topology)
+
 
             self.twin_table.setRowCount(
                 len(topology["hosts"])
@@ -707,6 +710,10 @@ class DashboardWindow(QMainWindow):
 
         for i, button in enumerate(self.nav_buttons):
             button.setChecked(i == index)
+
+    def create_network_topology(self, page_name="Network Topology"):
+        self.topology_view = TopologyView(self.twin.topology)
+        return self.topology_view
 
 
 if __name__ == "__main__":
