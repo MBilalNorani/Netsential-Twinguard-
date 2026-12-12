@@ -178,45 +178,71 @@ def discover_nmap(network):
     return devices
 
 
+
+
 def merge_devices(*device_lists):
-    """Merge scanner results by IP address."""
+    """Merge scanner results using IP and normalized MAC addresses."""
 
     merged = {}
 
     for device_list in device_lists:
-
         for device in device_list:
 
-            ip_address = device["ip_address"]
+            ip = device.get("ip_address", "Unknown").strip()
+            mac = device.get("mac_address", "Unknown").strip().upper()
 
-            if ip_address not in merged:
-                merged[ip_address] = device.copy()
+            # Find an existing device with the same IP.
+            matching_key = None
+
+            for key, existing in merged.items():
+                if key[0] != ip:
+                    continue
+
+                existing_mac = existing.get(
+                    "mac_address", "Unknown"
+                ).strip().upper()
+
+                if existing_mac == mac:
+                    matching_key = key
+                    break
+
+                if existing_mac == "UNKNOWN" or mac == "UNKNOWN":
+                    matching_key = key
+                    break
+
+            if matching_key is None:
+                new_device = device.copy()
+                new_device["ip_address"] = ip
+                new_device["mac_address"] = mac
+                merged[(ip, mac)] = new_device
                 continue
 
-            existing = merged[ip_address]
+            existing = merged[matching_key]
 
-            if existing["mac_address"] == "Unknown":
-                existing["mac_address"] = device["mac_address"]
+            if existing.get("mac_address", "Unknown").upper() == "UNKNOWN":
+                existing["mac_address"] = mac
 
-            if existing["hostname"] == "Unknown":
-                existing["hostname"] = device["hostname"]
+            if existing.get("hostname", "Unknown") == "Unknown":
+                existing["hostname"] = device.get(
+                    "hostname", "Unknown"
+                )
 
             if device.get("vendor", "Unknown") != "Unknown":
                 existing["vendor"] = device["vendor"]
 
             sources = set(
-                existing["discovery_source"].split(", ")
+                existing.get("discovery_source", "").split(", ")
             )
-
             sources.update(
-                device["discovery_source"].split(", ")
+                device.get("discovery_source", "").split(", ")
             )
+            sources.discard("")
 
-            existing["discovery_source"] = ", ".join(
-                sorted(sources)
-            )
+            existing["discovery_source"] = ", ".join(sorted(sources))
 
     return list(merged.values())
+
+
 
 
 def discover_devices(timeout=5):

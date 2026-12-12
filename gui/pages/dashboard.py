@@ -8,6 +8,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from modules.lan_discovery import discover_devices
 from modules.device_store import save_devices, get_saved_devices
+from modules.digital_twin import DigitalTwin
+from modules.device_store import get_saved_devices
+from modules.monitoring_manager import MonitoringManager
 
 
 class DashboardWindow(QMainWindow):
@@ -134,8 +137,8 @@ class DashboardWindow(QMainWindow):
 
         pages = [
             ("⌂   Overview", self.create_overview),
-            ("⌕   LAN Discovery", self.create_placeholder),
-            ("◇   Digital Twin", self.create_placeholder),
+            ("⌕   LAN Discovery", self.create_lan_discovery),
+            ("◇   Digital Twin", self.create_digital_twin),
             ("⌘   Network Topology", self.create_placeholder),
             ("⬡   Firewall Lab", self.create_placeholder),
             ("◉   Threat Monitor", self.create_placeholder),
@@ -158,12 +161,7 @@ class DashboardWindow(QMainWindow):
             sidebar_layout.addWidget(button)
             self.nav_buttons.append(button)
 
-            if index == 0:page = self.create_overview()
-
-            elif index == 1:
-                page = self.create_lan_discovery()
-            else:
-                page = self.create_placeholder(name)
+            page = page_function() if index < 3 else page_function(name)
 
             self.stack.addWidget(page)
 
@@ -293,6 +291,7 @@ class DashboardWindow(QMainWindow):
         layout.addStretch()
 
         return page
+    
     def create_lan_discovery(self):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -311,9 +310,25 @@ class DashboardWindow(QMainWindow):
         self.network_status = QLabel("Network scan not started.")
         self.network_status.setObjectName("Muted")
 
-        self.scan_button = QPushButton("Start LAN Scan")
+        self.monitoring_status = QLabel("Monitoring: Paused")
+        self.monitoring_status.setObjectName("Muted")
+
+        self.scan_button = QPushButton("Scan Now")
         self.scan_button.setObjectName("ActionButton")
         self.scan_button.clicked.connect(self.scan_lan)
+
+        self.start_monitoring_button = QPushButton("Start Monitoring")
+        self.start_monitoring_button.setObjectName("ActionButton")
+        self.start_monitoring_button.clicked.connect(
+            self.start_lan_monitoring
+        )
+
+        self.pause_monitoring_button = QPushButton("Pause Monitoring")
+        self.pause_monitoring_button.setObjectName("ActionButton")
+        self.pause_monitoring_button.setEnabled(False)
+        self.pause_monitoring_button.clicked.connect(
+            self.pause_lan_monitoring
+        )
 
         self.device_count_label = QLabel("Saved devices: 0")
         self.device_count_label.setObjectName("Muted")
@@ -340,16 +355,254 @@ class DashboardWindow(QMainWindow):
             QTableWidget.SelectionBehavior.SelectRows
         )
 
+        # Background monitoring manager
+        self.monitoring_manager = MonitoringManager(
+            interval=30000,
+            parent=self
+        )
+
+        self.monitoring_manager.scan_completed.connect(
+            self.handle_monitoring_scan
+        )
+
+        self.monitoring_manager.scan_failed.connect(
+            self.handle_monitoring_error
+        )
+
+        self.monitoring_manager.monitoring_status_changed.connect(
+            self.update_monitoring_status
+        )
+
         layout.addWidget(title)
         layout.addWidget(description)
         layout.addWidget(self.network_status)
+        layout.addWidget(self.monitoring_status)
         layout.addWidget(self.scan_button)
+        layout.addWidget(self.start_monitoring_button)
+        layout.addWidget(self.pause_monitoring_button)
         layout.addWidget(self.device_count_label)
         layout.addWidget(self.device_table, 1)
 
         self.load_saved_devices()
 
         return page
+
+        
+    def scan_lan(self):
+        self.network_status.setText("Starting manual LAN scan...")
+        self.monitoring_manager.start_scan()
+
+
+    def start_lan_monitoring(self):
+        self.monitoring_manager.start_monitoring()
+
+
+    def pause_lan_monitoring(self):
+        self.monitoring_manager.pause_monitoring()
+
+
+    def update_monitoring_status(self, active):
+        if active:
+            self.monitoring_status.setText(
+                "Monitoring: ACTIVE | Automatic scan every 30 seconds"
+            )
+            self.start_monitoring_button.setEnabled(False)
+            self.pause_monitoring_button.setEnabled(True)
+        else:
+            self.monitoring_status.setText("Monitoring: Paused")
+            self.start_monitoring_button.setEnabled(True)
+            self.pause_monitoring_button.setEnabled(False)
+
+
+    def handle_monitoring_scan(self, result):
+        devices = result.get("devices", [])
+
+        if not result.get("network_details"):
+            self.network_status.setText(
+                "Scan result received, but network details are unavailable."
+            )
+            return
+
+        save_devices(devices)
+        self.load_saved_devices()
+
+        self.device_count_value.setText(str(len([
+            device for device in devices
+            if device.get("status") == "Online"
+        ])))
+
+        network = result["network_details"]["network"]
+
+        self.network_status.setText(
+            f"Network: {network} | Latest scan: {len(devices)} devices"
+        )
+
+
+    def handle_monitoring_error(self, error):
+        self.network_status.setText(
+            f"LAN monitoring error: {error}"
+        )
+
+    def create_digital_twin(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(18)
+
+        title = QLabel("Digital Twin Engine")
+        title.setObjectName("PageTitle")
+
+        description = QLabel(
+            "Create an isolated virtual replica of your discovered LAN "
+            "using Mininet."
+        )
+        description.setObjectName("Muted")
+        description.setWordWrap(True)
+
+        self.twin_status = QLabel("Digital Twin: Not created")
+        self.twin_status.setObjectName("Muted")
+
+        self.twin_device_count = QLabel("Online devices: 0")
+        self.twin_device_count.setObjectName("Muted")
+
+        self.create_twin_button = QPushButton("Create Digital Twin")
+        self.create_twin_button.setObjectName("ActionButton")
+
+        self.stop_twin_button = QPushButton("Stop Digital Twin")
+        self.stop_twin_button.setEnabled(False)
+
+        self.create_twin_button.clicked.connect(
+            self.start_digital_twin
+        )
+
+        self.stop_twin_button.clicked.connect(
+            self.stop_digital_twin
+        )
+
+        self.twin = DigitalTwin()
+
+        self.twin_table = QTableWidget()
+        self.twin_table.setColumnCount(4)
+        self.twin_table.setHorizontalHeaderLabels([
+            "Virtual Host",
+            "Virtual IP",
+            "Real IP",
+            "Hostname"
+        ])
+
+        self.twin_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addWidget(self.twin_status)
+        layout.addWidget(self.twin_device_count)
+        layout.addWidget(self.create_twin_button)
+        layout.addWidget(self.stop_twin_button)
+        layout.addWidget(self.twin_table, 1)
+
+        return page
+
+    def start_digital_twin(self):
+        devices = get_saved_devices()
+
+        online_devices = [
+            device for device in devices
+            if device.get("status") == "Online"
+        ]
+
+        if not online_devices:
+            QMessageBox.warning(
+                self,
+                "No Devices",
+                "Run LAN Discovery before creating the Digital Twin."
+            )
+            return
+
+        self.create_twin_button.setEnabled(False)
+        self.twin_status.setText("Building virtual topology...")
+
+        try:
+            topology = self.twin.build_topology(online_devices)
+
+            self.twin_table.setRowCount(
+                len(topology["hosts"])
+            )
+
+            for row, host in enumerate(topology["hosts"]):
+                values = [
+                    host["name"],
+                    host["virtual_ip"],
+                    host["real_ip"],
+                    host["hostname"]
+                ]
+
+                for column, value in enumerate(values):
+                    self.twin_table.setItem(
+                        row,
+                        column,
+                        QTableWidgetItem(str(value))
+                    )
+
+            result = self.twin.create_network()
+
+            if not result["success"]:
+                self.twin_status.setText(
+                    "Digital Twin creation failed."
+                )
+                QMessageBox.warning(
+                    self,
+                    "Digital Twin Error",
+                    result["error"]
+                )
+                return
+
+            self.twin_status.setText(
+                "Digital Twin: Running"
+            )
+            self.twin_device_count.setText(
+                f"Virtual hosts: {len(topology['hosts'])}"
+            )
+
+            self.stop_twin_button.setEnabled(True)
+
+            QMessageBox.information(
+                self,
+                "Success",
+                "Digital Twin created successfully!"
+            )
+
+        except Exception as error:
+            self.twin_status.setText("Digital Twin: Error")
+            QMessageBox.critical(
+                self,
+                "Error",
+                str(error)
+            )
+
+        finally:
+            self.create_twin_button.setEnabled(True)
+
+    def stop_digital_twin(self):
+        result = self.twin.stop_network()
+
+        if result["success"]:
+            self.twin_status.setText(
+                "Digital Twin: Stopped"
+            )
+            self.stop_twin_button.setEnabled(False)
+
+            QMessageBox.information(
+                self,
+                "Digital Twin",
+                result["message"]
+            )
+        else:
+            QMessageBox.warning(
+                self,
+                "Digital Twin",
+                result.get("error", result.get("message", "Unable to stop network."))
+            )       
 
     def load_saved_devices(self):
         devices = get_saved_devices()

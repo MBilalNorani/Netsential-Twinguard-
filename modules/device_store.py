@@ -56,6 +56,8 @@ def save_devices(devices):
 
     # Mark devices found in this scan as online.
         for device in devices:
+            mac_address = device.get("mac_address", "Unknown").strip().upper()
+            ip_address = device.get("ip_address", "Unknown").strip()
             connection.execute("""
                 INSERT INTO network_devices (
                     ip_address,
@@ -75,8 +77,8 @@ def save_devices(devices):
                     discovery_source = excluded.discovery_source,
                     last_seen = CURRENT_TIMESTAMP
             """, (
-                device["ip_address"],
-                device["mac_address"],
+                ip_address,
+                mac_address,
                 device.get("hostname", "Unknown"),
                 device.get("vendor", "Unknown"),
                 device.get("status", "Online"),
@@ -98,3 +100,87 @@ def get_saved_devices():
         """).fetchall()
 
     return [dict(device) for device in devices]
+
+
+def normalize_existing_devices():
+    """Safely normalize MAC addresses and merge duplicate device records."""
+
+    initialize_device_table()
+
+    with get_connection() as connection:
+        devices = connection.execute("""
+            SELECT * FROM network_devices ORDER BY id ASC
+        """).fetchall()
+
+        groups = {}
+
+        # Group records using normalized IP and MAC.
+        for device in devices:
+            ip = (device["ip_address"] or "Unknown").strip()
+            mac = (device["mac_address"] or "Unknown").strip().upper()
+
+            key = (ip, mac)
+            groups.setdefault(key, []).append(device)
+
+        for (ip, mac), records in groups.items():
+
+            primary = records[0]
+
+            sources = set()
+            for record in records:
+                sources.update(
+                    (record["discovery_source"] or "").split(", ")
+                )
+
+            sources.discard("")
+
+            hostname = next(
+                (r["hostname"] for r in records
+                 if r["hostname"] not in (None, "Unknown")),
+                "Unknown"
+            )
+
+            vendor = next(
+                (r["vendor"] for r in records
+                 if r["vendor"] not in (None, "Unknown")),
+                "Unknown"
+            )
+
+            status = (
+                "Online" if any(r["status"] == "Online" for r in records)
+                else "Offline"
+            )
+
+            first_seen = min(r["first_seen"] for r in records)
+            last_seen = max(r["last_seen"] for r in records)
+
+            # Delete duplicate rows before normalizing the primary MAC.
+            for duplicate in records[1:]:
+                connection.execute("""
+                    DELETE FROM network_devices WHERE id = ?
+                """, (duplicate["id"],))
+
+            connection.execute("""
+                UPDATE network_devices
+                SET ip_address = ?,
+                    mac_address = ?,
+                    hostname = ?,
+                    vendor = ?,
+                    status = ?,
+                    discovery_source = ?,
+                    first_seen = ?,
+                    last_seen = ?
+                WHERE id = ?
+            """, (
+                ip,
+                mac,
+                hostname,
+                vendor,
+                status,
+                ", ".join(sorted(sources)),
+                first_seen,
+                last_seen,
+                primary["id"]
+            ))
+
+    return True
