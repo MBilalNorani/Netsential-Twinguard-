@@ -225,14 +225,16 @@ class LoginWindow(QWidget):
         """)
 
     # Handle login
+    
+    
     def handle_login(self):
-
-        username = self.username_input.text()
+        username = self.username_input.text().strip()
         password = self.password_input.text()
 
         if not username or not password:
             QMessageBox.warning(
-                self, "Missing Information",
+                self,
+                "Missing Information",
                 "Please enter your username and password."
             )
             return
@@ -240,12 +242,20 @@ class LoginWindow(QWidget):
         success, result = login_user(username, password)
 
         if success:
-            QMessageBox.information(
-                self, "Login Successful",
-                f"Welcome, {result['username']}!"
-            )
+            from gui.pages.dashboard import DashboardWindow
+
+            self.dashboard_window = DashboardWindow(result)
+            self.dashboard_window.show()
+            self.hide()
+
         else:
-            QMessageBox.warning(self, "Login Failed", result)
+            QMessageBox.warning(
+                self,
+                "Login Failed",
+                result
+            )
+
+
 
     # Open signup window
     def open_signup(self):
