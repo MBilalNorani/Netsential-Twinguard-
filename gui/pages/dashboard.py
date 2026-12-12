@@ -2,10 +2,12 @@
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QFrame, QStackedWidget,
-    QSizePolicy
+    QSizePolicy , QTableWidget, QTableWidgetItem, QHeaderView, QMessageBox
 )
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
+from modules.lan_discovery import discover_devices
+from modules.device_store import save_devices, get_saved_devices
 
 
 class DashboardWindow(QMainWindow):
@@ -156,8 +158,10 @@ class DashboardWindow(QMainWindow):
             sidebar_layout.addWidget(button)
             self.nav_buttons.append(button)
 
-            if page_function == self.create_overview:
-                page = self.create_overview()
+            if index == 0:page = self.create_overview()
+
+            elif index == 1:
+                page = self.create_lan_discovery()
             else:
                 page = self.create_placeholder(name)
 
@@ -223,6 +227,8 @@ class DashboardWindow(QMainWindow):
 
             value_label = QLabel(value)
             value_label.setObjectName("CardValue")
+            if title == "LAN DEVICES":
+                self.device_count_value = value_label
 
             card_layout.addWidget(title_label)
             card_layout.addWidget(value_label)
@@ -287,6 +293,140 @@ class DashboardWindow(QMainWindow):
         layout.addStretch()
 
         return page
+    def create_lan_discovery(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(18)
+
+        title = QLabel("LAN Discovery")
+        title.setObjectName("PageTitle")
+
+        description = QLabel(
+            "Discover devices connected to your local network "
+            "and maintain a record in the NetSentinel database."
+        )
+        description.setObjectName("Muted")
+        description.setWordWrap(True)
+
+        self.network_status = QLabel("Network scan not started.")
+        self.network_status.setObjectName("Muted")
+
+        self.scan_button = QPushButton("Start LAN Scan")
+        self.scan_button.setObjectName("ActionButton")
+        self.scan_button.clicked.connect(self.scan_lan)
+
+        self.device_count_label = QLabel("Saved devices: 0")
+        self.device_count_label.setObjectName("Muted")
+
+        self.device_table = QTableWidget()
+        self.device_table.setColumnCount(6)
+
+        self.device_table.setHorizontalHeaderLabels([
+            "IP Address",
+            "MAC Address",
+            "Hostname",
+            "Vendor",
+            "Discovery Source",
+            "Status"
+        ])
+
+        self.device_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.device_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.device_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addWidget(self.network_status)
+        layout.addWidget(self.scan_button)
+        layout.addWidget(self.device_count_label)
+        layout.addWidget(self.device_table, 1)
+
+        self.load_saved_devices()
+
+        return page
+
+    def load_saved_devices(self):
+        devices = get_saved_devices()
+
+        # Update total saved-device count
+        self.device_count_label.setText(
+            f"Saved devices: {len(devices)}"
+        )
+
+        self.device_table.setRowCount(len(devices))
+
+        for row, device in enumerate(devices):
+            values = [
+                device.get("ip_address", "Unknown"),
+                device.get("mac_address", "Unknown"),
+                device.get("hostname", "Unknown"),
+                device.get("vendor", "Unknown"),
+                device.get("discovery_source", "Unknown"),
+                device.get("status", "Unknown")
+            ]
+
+            for column, value in enumerate(values):
+                self.device_table.setItem(
+                    row,
+                    column,
+                    QTableWidgetItem(str(value))
+                )
+    def scan_lan(self):
+        self.scan_button.setEnabled(False)
+        self.scan_button.setText("Scanning...")
+        self.network_status.setText("Discovering LAN devices...")
+
+        from PySide6.QtWidgets import QApplication
+        QApplication.processEvents()
+
+        try:
+            result = discover_devices(timeout=5)
+
+            if not result["success"]:
+                QMessageBox.warning(
+                    self,
+                    "Discovery Failed",
+                    result["error"]
+                )
+                return
+
+            devices = result["devices"]
+
+            save_devices(devices)
+            self.load_saved_devices()
+            self.device_count_value.setText(str(len(devices)))
+
+            network = result["network_details"]["network"]
+
+            self.network_status.setText(
+                f"Network: {network} | "
+                f"New scan found: {len(devices)} devices"
+            )
+
+            QMessageBox.information(
+                self,
+                "Scan Complete",
+                f"LAN discovery completed successfully.\n\n"
+                f"Devices discovered: {len(devices)}\n"
+                f"Devices saved to database."
+            )
+
+        except Exception as error:
+            QMessageBox.critical(
+                self,
+                "Error",
+                str(error)
+            )
+
+        finally:
+            self.scan_button.setEnabled(True)
+            self.scan_button.setText("Start LAN Scan")
 
     def create_placeholder(self, page_name="Module"):
         page = QWidget()
