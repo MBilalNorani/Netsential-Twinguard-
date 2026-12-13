@@ -1,0 +1,6 @@
+PySide6
+scapy
+psutil
+matplotlib
+bcrypt
+python-dotenv
