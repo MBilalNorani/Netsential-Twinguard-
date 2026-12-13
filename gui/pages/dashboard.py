@@ -9,7 +9,6 @@ from PySide6.QtGui import QFont
 from modules.lan_discovery import discover_devices
 from modules.device_store import save_devices, get_saved_devices
 from modules.digital_twin import DigitalTwin
-from modules.device_store import get_saved_devices
 from modules.monitoring_manager import MonitoringManager
 from gui.components.topology_view import TopologyView
 
@@ -226,8 +225,11 @@ class DashboardWindow(QMainWindow):
 
             value_label = QLabel(value)
             value_label.setObjectName("CardValue")
+
             if title == "LAN DEVICES":
                 self.device_count_value = value_label
+            elif title == "DIGITAL TWIN":
+                self.twin_card_value = value_label
 
             card_layout.addWidget(title_label)
             card_layout.addWidget(value_label)
@@ -255,13 +257,17 @@ class DashboardWindow(QMainWindow):
         twin_description.setObjectName("Muted")
         twin_description.setWordWrap(True)
 
-        twin_status = QLabel("●  Digital Twin Engine: Not initialized")
-        twin_status.setStyleSheet("color: #FBBF24; font-size: 13px;")
+        self.twin_overview_status = QLabel(
+            "●  Digital Twin Engine: Not created"
+        )
+        self.twin_overview_status.setStyleSheet(
+            "color: #FBBF24; font-size: 13px;"
+        )
 
         twin_layout.addWidget(twin_title)
         twin_layout.addWidget(twin_description)
         twin_layout.addSpacing(10)
-        twin_layout.addWidget(twin_status)
+        twin_layout.addWidget(self.twin_overview_status)
 
         layout.addWidget(twin_panel)
 
@@ -504,6 +510,45 @@ class DashboardWindow(QMainWindow):
 
         return page
 
+    def update_twin_status(self, status, device_count=None):
+        """
+        Keep the Overview card, Overview engine indicator, and Digital
+        Twin page in sync. Button states follow the reported lifecycle.
+        """
+        # Digital Twin page status
+        self.twin_status.setText(f"Digital Twin: {status}")
+
+        # Overview status card and engine indicator
+        self.twin_card_value.setText(status)
+        self.twin_overview_status.setText(
+            f"●  Digital Twin Engine: {status}"
+        )
+
+        # Use a neutral/amber status for inactive or transitional states.
+        if status == "Running":
+            color = "#34D399"
+        elif status in ("Error", "Creation Failed"):
+            color = "#F87171"
+        else:
+            color = "#FBBF24"
+
+        self.twin_overview_status.setStyleSheet(
+            f"color: {color}; font-size: 13px;"
+        )
+
+        if device_count is not None:
+            self.twin_device_count.setText(
+                f"Virtual hosts: {device_count}"
+            )
+
+        # Prevent duplicate starts while the virtual network is running.
+        running = status == "Running"
+        initializing = status == "Initializing..."
+        self.create_twin_button.setEnabled(
+            not running and not initializing
+        )
+        self.stop_twin_button.setEnabled(running)
+
     def start_digital_twin(self):
         devices = get_saved_devices()
 
@@ -520,24 +565,28 @@ class DashboardWindow(QMainWindow):
             )
             return
 
-        self.create_twin_button.setEnabled(False)
-        self.twin_status.setText("Building virtual topology...")
+        self.update_twin_status("Initializing...")
+
+        from PySide6.QtWidgets import QApplication
+        QApplication.processEvents()
 
         try:
+            # Build the virtual representation from discovered LAN devices.
             topology = self.twin.build_topology(online_devices)
+
+            # Update the visual topology. This alone does not mean Mininet
+            # has started; the engine is marked Running only after success.
             self.topology_view.update_topology(topology)
 
+            hosts = topology.get("hosts", [])
+            self.twin_table.setRowCount(len(hosts))
 
-            self.twin_table.setRowCount(
-                len(topology["hosts"])
-            )
-
-            for row, host in enumerate(topology["hosts"]):
+            for row, host in enumerate(hosts):
                 values = [
-                    host["name"],
-                    host["virtual_ip"],
-                    host["real_ip"],
-                    host["hostname"]
+                    host.get("name", "Unknown"),
+                    host.get("virtual_ip", "Unknown"),
+                    host.get("real_ip", "Unknown"),
+                    host.get("hostname", "Unknown")
                 ]
 
                 for column, value in enumerate(values):
@@ -547,27 +596,25 @@ class DashboardWindow(QMainWindow):
                         QTableWidgetItem(str(value))
                     )
 
+            # Start the actual virtual network.
             result = self.twin.create_network()
 
-            if not result["success"]:
-                self.twin_status.setText(
-                    "Digital Twin creation failed."
+            if not result.get("success", False):
+                error_message = result.get(
+                    "error",
+                    result.get("message", "Unknown Mininet error.")
                 )
+                self.update_twin_status("Creation Failed", 0)
+
                 QMessageBox.warning(
                     self,
                     "Digital Twin Error",
-                    result["error"]
+                    str(error_message)
                 )
                 return
 
-            self.twin_status.setText(
-                "Digital Twin: Running"
-            )
-            self.twin_device_count.setText(
-                f"Virtual hosts: {len(topology['hosts'])}"
-            )
-
-            self.stop_twin_button.setEnabled(True)
+            # Only report Running after create_network confirms success.
+            self.update_twin_status("Running", len(hosts))
 
             QMessageBox.information(
                 self,
@@ -576,36 +623,44 @@ class DashboardWindow(QMainWindow):
             )
 
         except Exception as error:
-            self.twin_status.setText("Digital Twin: Error")
+            self.update_twin_status("Error", 0)
             QMessageBox.critical(
                 self,
-                "Error",
+                "Digital Twin Error",
                 str(error)
             )
 
-        finally:
-            self.create_twin_button.setEnabled(True)
-
     def stop_digital_twin(self):
-        result = self.twin.stop_network()
+        try:
+            result = self.twin.stop_network()
 
-        if result["success"]:
-            self.twin_status.setText(
-                "Digital Twin: Stopped"
-            )
-            self.stop_twin_button.setEnabled(False)
+            if result.get("success", False):
+                self.update_twin_status("Stopped", 0)
 
-            QMessageBox.information(
+                QMessageBox.information(
+                    self,
+                    "Digital Twin",
+                    result.get("message", "Digital Twin stopped.")
+                )
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Digital Twin",
+                    result.get(
+                        "error",
+                        result.get(
+                            "message",
+                            "Unable to stop the virtual network."
+                        )
+                    )
+                )
+
+        except Exception as error:
+            QMessageBox.critical(
                 self,
-                "Digital Twin",
-                result["message"]
+                "Digital Twin Stop Error",
+                str(error)
             )
-        else:
-            QMessageBox.warning(
-                self,
-                "Digital Twin",
-                result.get("error", result.get("message", "Unable to stop network."))
-            )       
 
     def load_saved_devices(self):
         devices = get_saved_devices()
